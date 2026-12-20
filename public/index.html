@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0b5fff"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Brother's AC"><link rel="icon" href="/logo.svg" type="image/svg+xml"><title>My Brother&#39;s AC – AC service on demand</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
+header{background:#0b5fff;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center}
+header b{font-size:18px}.tabs button{background:#ffffff33;color:#fff;border:0;padding:7px 12px;border-radius:8px;margin-left:6px;cursor:pointer}
+.tabs button.on{background:#fff;color:#0b5fff}
+#map{flex:1;min-height:200px}
+#panel{padding:14px;max-height:48vh;overflow:auto;border-top:1px solid #ddd;background:#fff}
+input,select,textarea,button.p{width:100%;padding:10px;margin:4px 0;border:1px solid #ccc;border-radius:8px;font-size:15px}
+button.p{background:#0b5fff;color:#fff;border:0;cursor:pointer}button.p.red{background:#d33}button.p.g{background:#1a9b4b}
+.job{border:1px solid #ddd;border-radius:10px;padding:10px;margin:6px 0}.tag{background:#e8f0ff;color:#0b5fff;padding:2px 8px;border-radius:99px;font-size:12px}
+.hide{display:none}
+</style></head><body>
+<header><b style="display:flex;align-items:center;gap:8px"><img src="/logo.svg" alt="" width="36" height="36">My Brother's AC</b><div class="tabs"><button id="tc" class="on">Customer</button><button id="tt">Technician</button></div></header>
+<div id="map"></div>
+<div id="panel">
+ <div id="cust">
+  <div id="form">
+   <input id="name" placeholder="Your name"><input id="phone" placeholder="Phone">
+   <select id="type"></select>
+   <input id="addr" placeholder="Address (tap map to set pin, or use my location)">
+   <textarea id="notes" rows="2" placeholder="Describe the problem (e.g. not cooling, leaking, noisy)"></textarea>
+   <button class="p" id="loc">📍 Use my location</button>
+   <button class="p g" id="req">Request technician</button>
+  </div>
+  <div id="status" class="hide"></div>
+ </div>
+ <div id="tech" class="hide">
+  <input id="tname" placeholder="Technician name">
+  <button class="p" id="go">Go online (shares your live location)</button>
+  <div id="jobs"></div><div id="mine"></div>
+ </div>
+</div>
+<script src="/socket.io/socket.io.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id), s=io();
+const map=L.map('map').setView([40.7128,-74.006],12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+const icon=e=>L.divIcon({html:`<div style="font-size:26px">${e}</div>`,className:'',iconSize:[30,30]});
+let role='cust',pin=null,pos=null,job=null,techMarkers={},myTech=null,jobMarkers={},watch=null,services={};
+function show(r){role=r;$('cust').classList.toggle('hide',r!=='cust');$('tech').classList.toggle('hide',r!=='tech');$('tc').classList.toggle('on',r==='cust');$('tt').classList.toggle('on',r==='tech')}
+$('tc').onclick=()=>show('cust');$('tt').onclick=()=>show('tech');
+s.on('services',v=>{services=v;$('type').innerHTML=Object.entries(v).map(([k,x])=>`<option value="${k}">${x.label} – from $${x.base}</option>`).join('')});
+function setPin(ll){pos={lat:ll.lat,lng:ll.lng};if(pin)pin.setLatLng(ll);else pin=L.marker(ll,{icon:icon('📍')}).addTo(map);
+ fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${ll.lat}&lon=${ll.lng}`).then(r=>r.json()).then(d=>{if(d.display_name)$('addr').value=d.display_name}).catch(()=>{})}
+map.on('click',e=>{if(role==='cust'&&(!job||['completed','cancelled'].includes(job.status)))setPin(e.latlng)});
+$('loc').onclick=()=>navigator.geolocation.getCurrentPosition(p=>{const ll={lat:p.coords.latitude,lng:p.coords.longitude};map.setView(ll,15);setPin(ll)},()=>alert('Location blocked – tap the map instead.'));
+$('req').onclick=()=>{if(!pos)return alert('Set your location first.');if(!$('name').value)return alert('Enter your name.');
+ s.emit('job:request',{name:$('name').value,phone:$('phone').value,type:$('type').value,notes:$('notes').value,address:$('addr').value,...pos})};
+const labels={requested:'Looking for a nearby technician…',accepted:'Technician accepted – getting ready',enroute:'Technician is on the way',arrived:'Technician has arrived',completed:'Job complete',cancelled:'Cancelled'};
+s.on('job:update',j=>{job=j;
+ if(role==='cust'||j.customerId===s.id){
+  $('form').classList.add('hide');const st=$('status');st.classList.remove('hide');
+  st.innerHTML=`<h3>${labels[j.status]}</h3><p><span class="tag">${services[j.type].label}</span> Est. $${j.price}</p>${j.techName?`<p>Technician: <b>${j.techName}</b></p>`:''}<p id="eta"></p>`+
+   (['requested','accepted','enroute'].includes(j.status)?'<button class="p red" onclick="s.emit(\'job:cancel\',job.id)">Cancel</button>':'')+
+   (j.status==='completed'?'<p>Rate: '+[1,2,3,4,5].map(n=>`<button onclick="s.emit('job:rate',{id:job.id,stars:${n}});this.parentNode.innerHTML='Thanks!'">${n}★</button>`).join('')+'</p>':'')+
+   (['completed','cancelled'].includes(j.status)?'<button class="p" onclick="$(\'form\').classList.remove(\'hide\');$(\'status\').classList.add(\'hide\')">New request</button>':'');}
+ if(j.techId===s.id)renderMine(j);
+});
+s.on('job:techLocation',p=>{$('eta')&&($('eta').textContent=`ETA ≈ ${p.etaMin} min`)});
+s.on('techs',list=>{Object.values(techMarkers).forEach(m=>map.removeLayer(m));techMarkers={};
+ list.forEach(t=>{techMarkers[t.id]=L.marker([t.lat,t.lng],{icon:icon(t.available?'🧰':'🚐')}).bindTooltip(t.name+(t.available?' (available)':' (busy)')).addTo(map)})});
+$('go').onclick=()=>{if(!$('tname').value)return alert('Enter your name.');
+ navigator.geolocation.getCurrentPosition(p=>{const ll={lat:p.coords.latitude,lng:p.coords.longitude};map.setView(ll,13);
+  s.emit('tech:online',{name:$('tname').value,...ll});$('go').textContent='Online ✅';
+  watch=navigator.geolocation.watchPosition(q=>s.emit('tech:location',{lat:q.coords.latitude,lng:q.coords.longitude}),null,{enableHighAccuracy:true})},()=>alert('Location permission required.'))};
+s.on('openJobs',list=>{Object.values(jobMarkers).forEach(m=>map.removeLayer(m));jobMarkers={};
+ $('jobs').innerHTML=list.length?'<h3>Nearby requests</h3>':'<p>No open requests.</p>';
+ list.forEach(j=>{jobMarkers[j.id]=L.marker([j.lat,j.lng],{icon:icon('🥵')}).addTo(map);
+  const d=document.createElement('div');d.className='job';
+  d.innerHTML=`<b>${j.name}</b> <span class="tag">${services[j.type]?.label||j.type}</span> $${j.price}<br><small>${j.address||''}<br>${j.notes||''}</small><button class="p g">Accept</button>`;
+  d.querySelector('button').onclick=()=>s.emit('job:accept',j.id);$('jobs').appendChild(d)})});
+s.on('job:taken',()=>alert('Job already taken.'));
+function renderMine(j){const m=$('mine');
+ const next={accepted:['enroute','Start driving'],enroute:['arrived','I have arrived'],arrived:['completed','Complete job']}[j.status];
+ m.innerHTML=`<div class="job"><h3>Current job: ${j.name}</h3><p>${j.address}<br>${j.phone||''}<br>${j.notes||''}</p><p>${labels[j.status]}</p>${next?`<button class="p" onclick="s.emit('job:status',{id:'${j.id}',status:'${next[0]}'})">${next[1]}</button>`:''}</div>`;
+ if(j.status==='accepted')map.setView([j.lat,j.lng],14)}
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
+</script></body></html>
